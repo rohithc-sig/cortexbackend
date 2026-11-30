@@ -4,6 +4,21 @@ import { BRANDING } from "./branding";
 
 type VisualHost = powerbi.extensibility.visual.IVisualHost;
 
+// One question/answer pair, kept so the chat survives page switches.
+type TranscriptEntry = {
+    question: string;
+    response?: any;
+    error?: string;
+};
+
+// Power BI destroys the visual when you leave its page. This key keeps the
+// chat in the host's local storage (storageV2Service) so it can be rebuilt.
+const TRANSCRIPT_STORAGE_KEY = "cortexChat.transcript.v1";
+
+// Size limits so the saved chat stays well under the host's storage quota.
+const MAX_PERSISTED_TURNS = 20;
+const MAX_PERSISTED_ROWS = 500;
+
 export class App {
     private container: HTMLElement;
     private host: VisualHost;
@@ -22,11 +37,121 @@ export class App {
 
     private interactionStarted: boolean = false;
 
+    private transcript: TranscriptEntry[] = [];
+
     constructor(container: HTMLElement, host: VisualHost) {
         this.container = container;
         this.host = host;
         this.renderBaseUI();
         this.loadUserIdentity();
+        this.restoreTranscript();
+    }
+
+    // ============================================================
+    // TRANSCRIPT PERSISTENCE (survives page switches)
+    // ============================================================
+
+    private async isStorageAvailable(): Promise<boolean> {
+        try {
+            const storage = this.host.storageV2Service;
+
+            if (!storage) {
+                return false;
+            }
+
+            const status = await storage.status();
+
+            return status === powerbi.PrivilegeStatus.Allowed;
+        } catch {
+            return false;
+        }
+    }
+
+    private async saveTranscript(): Promise<void> {
+        if (!(await this.isStorageAvailable())) {
+            return;
+        }
+
+        try {
+            if (this.transcript.length === 0) {
+                await this.host.storageV2Service.remove(
+                    TRANSCRIPT_STORAGE_KEY
+                );
+                return;
+            }
+
+            const trimmed = this.transcript
+                .slice(-MAX_PERSISTED_TURNS)
+                .map(entry => {
+                    const rows = entry.response?.rows;
+
+                    if (
+                        Array.isArray(rows) &&
+                        rows.length > MAX_PERSISTED_ROWS
+                    ) {
+                        return {
+                            ...entry,
+                            response: {
+                                ...entry.response,
+                                rows: rows.slice(0, MAX_PERSISTED_ROWS)
+                            }
+                        };
+                    }
+
+                    return entry;
+                });
+
+            await this.host.storageV2Service.set(
+                TRANSCRIPT_STORAGE_KEY,
+                JSON.stringify(trimmed)
+            );
+        } catch (error) {
+            console.warn("Cortex chat: could not save transcript", error);
+        }
+    }
+
+    private async restoreTranscript(): Promise<void> {
+        if (!(await this.isStorageAvailable())) {
+            return;
+        }
+
+        let entries: TranscriptEntry[];
+
+        try {
+            const raw = await this.host.storageV2Service.get(
+                TRANSCRIPT_STORAGE_KEY
+            );
+
+            entries = raw ? JSON.parse(raw) : [];
+        } catch {
+            return;
+        }
+
+        // The user may have started a new chat before storage answered.
+        if (
+            !Array.isArray(entries) ||
+            entries.length === 0 ||
+            this.interactionStarted
+        ) {
+            return;
+        }
+
+        this.transcript = entries;
+        this.startInteraction();
+
+        for (const entry of entries) {
+            const botBubble = this.appendExchangeBubbles(entry.question);
+
+            if (entry.response) {
+                this.renderResponse(botBubble, entry.response);
+            } else {
+                this.renderBotError(
+                    botBubble,
+                    entry.error ||
+                        "This answer was interrupted when the page changed. Please ask again."
+                );
+            }
+        }
     }
 
     private async loadUserIdentity(): Promise<void> {
@@ -1883,6 +2008,10 @@ export class App {
         this.interactionStarted =
             false;
 
+        // "Back" starts a new chat, so forget the saved one too.
+        this.transcript = [];
+        this.saveTranscript();
+
         const welcomeScreen =
             this.container.querySelector(
                 "#welcomeScreen"
@@ -1971,11 +2100,6 @@ export class App {
         queryText: string
     ) {
 
-        const chatHistory =
-            this.container.querySelector(
-                "#chatHistory"
-            ) as HTMLElement;
-
         await this.loadUserIdentity();
 
         const requestPayload = {
@@ -2016,6 +2140,88 @@ export class App {
                 );
 
         }
+
+        const entry: TranscriptEntry = {
+            question: queryText
+        };
+
+        this.transcript.push(entry);
+        this.saveTranscript();
+
+        const botBubble =
+            this.appendExchangeBubbles(
+                queryText
+            );
+
+        try {
+
+            const response =
+                await fetch(
+                    CHAT_ENDPOINT,
+                    {
+                        method: "POST",
+
+                        headers: {
+                            "Content-Type":
+                                "application/json"
+                        },
+
+                        body:
+                            JSON.stringify(
+                                requestPayload
+                            )
+                    }
+                );
+
+            if (!response.ok) {
+
+                const errorText =
+                    await response.text();
+
+                throw new Error(
+                    `Server returned ${response.status}: ${errorText}`
+                );
+
+            }
+
+            const data =
+                await response.json();
+
+            entry.response = data;
+
+            this.renderResponse(
+                botBubble,
+                data
+            );
+
+        } catch (error: any) {
+
+            entry.error =
+                `Error: ${error.message}`;
+
+            this.renderBotError(
+                botBubble,
+                entry.error
+            );
+
+        }
+
+        // Only save if the chat wasn't cleared while waiting for the answer.
+        if (this.transcript.includes(entry)) {
+            this.saveTranscript();
+        }
+
+    }
+
+    // Adds the user's question and a "Thinking..." bot bubble; returns the bot bubble.
+    private appendExchangeBubbles(
+        queryText: string
+    ): HTMLElement {
+
+        const chatHistory =
+            this.container.querySelector(
+                "#chatHistory"
+            ) as HTMLElement;
 
         const userBubble =
             document.createElement(
@@ -2078,61 +2284,27 @@ export class App {
         chatHistory.scrollTop =
             chatHistory.scrollHeight;
 
-        try {
+        return botBubble;
 
-            const response =
-                await fetch(
-                    CHAT_ENDPOINT,
-                    {
-                        method: "POST",
+    }
 
-                        headers: {
-                            "Content-Type":
-                                "application/json"
-                        },
+    private renderBotError(
+        botBubble: HTMLElement,
+        message: string
+    ) {
 
-                        body:
-                            JSON.stringify(
-                                requestPayload
-                            )
-                    }
-                );
+        const contentDiv =
+            botBubble.querySelector(
+                ".bot-content"
+            ) as HTMLElement;
 
-            if (!response.ok) {
+        if (contentDiv) {
 
-                const errorText =
-                    await response.text();
+            contentDiv.style.color =
+                "#dc2626";
 
-                throw new Error(
-                    `Server returned ${response.status}: ${errorText}`
-                );
-
-            }
-
-            const data =
-                await response.json();
-
-            this.renderResponse(
-                botBubble,
-                data
-            );
-
-        } catch (error: any) {
-
-            const contentDiv =
-                botBubble.querySelector(
-                    ".bot-content"
-                ) as HTMLElement;
-
-            if (contentDiv) {
-
-                contentDiv.style.color =
-                    "#dc2626";
-
-                contentDiv.textContent =
-                    `Error: ${error.message}`;
-
-            }
+            contentDiv.textContent =
+                message;
 
         }
 

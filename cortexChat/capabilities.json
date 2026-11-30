@@ -69,6 +69,10 @@
     {
       "name": "AADAuthentication",
       "essential": false
+    },
+    {
+      "name": "LocalStorage",
+      "essential": false
     }
   ]
 }
