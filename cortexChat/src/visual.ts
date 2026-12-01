@@ -101,5 +101,8 @@ export class Visual implements IVisual {
 
         // 2. Pass updated context to App UI
         this.app.setContext(contextPayload);
+
+        // 3. Clear or restore the chat depending on whether the context changed
+        this.app.onDataUpdated();
     }
 }

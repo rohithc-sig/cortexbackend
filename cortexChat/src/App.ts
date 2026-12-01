@@ -11,9 +11,17 @@ type TranscriptEntry = {
     error?: string;
 };
 
+// What gets saved. The chat is only restored if it was saved today and
+// for the same data context (same fields, filters, user and RLS values).
+type StoredTranscript = {
+    day: string;
+    contextKey: string;
+    entries: TranscriptEntry[];
+};
+
 // Power BI destroys the visual when you leave its page. This key keeps the
 // chat in the host's local storage (storageV2Service) so it can be rebuilt.
-const TRANSCRIPT_STORAGE_KEY = "cortexChat.transcript.v1";
+const TRANSCRIPT_STORAGE_KEY = "cortexChat.transcript.v2";
 
 // Size limits so the saved chat stays well under the host's storage quota.
 const MAX_PERSISTED_TURNS = 20;
@@ -38,6 +46,12 @@ export class App {
     private interactionStarted: boolean = false;
 
     private transcript: TranscriptEntry[] = [];
+
+    // Fingerprint of the current data context; undefined until the first update.
+    private contextKey?: string;
+
+    // A saved chat waiting for the first data update, so its context can be checked.
+    private pendingRestore?: StoredTranscript;
 
     constructor(container: HTMLElement, host: VisualHost) {
         this.container = container;
@@ -65,6 +79,66 @@ export class App {
         } catch {
             return false;
         }
+    }
+
+    // Local calendar day, e.g. "2026-12-01". A chat saved on another day is dropped.
+    private getToday(): string {
+        const now = new Date();
+        const month = String(now.getMonth() + 1).padStart(2, "0");
+        const day = String(now.getDate()).padStart(2, "0");
+
+        return `${now.getFullYear()}-${month}-${day}`;
+    }
+
+    // Short hash of everything the answers depend on. It changes when filters
+    // or slicers change the values in "Context Fields", or the user/RLS values change.
+    private computeContextKey(): string {
+        const categories = (this.pbiContext?.categories || [])
+            .map((cat: any) => ({
+                column: String(cat.columnName),
+                values: (cat.values || [])
+                    .map((value: any) => String(value))
+                    .sort()
+            }))
+            .sort((a: any, b: any) => a.column.localeCompare(b.column));
+
+        const text = JSON.stringify({
+            categories,
+            userEmail: this.userEmail ?? null,
+            rlsColumn: this.rlsColumn ?? null,
+            rlsValue: this.rlsValue ?? null
+        });
+
+        // FNV-1a hash: the raw value lists can be large.
+        let hash = 0x811c9dc5;
+
+        for (let i = 0; i < text.length; i++) {
+            hash ^= text.charCodeAt(i);
+            hash = Math.imul(hash, 0x01000193);
+        }
+
+        return (hash >>> 0).toString(16) + ":" + text.length;
+    }
+
+    // Called by visual.ts at the end of every update(), after the setters.
+    public onDataUpdated() {
+        const newKey = this.computeContextKey();
+        const previousKey = this.contextKey;
+
+        this.contextKey = newKey;
+
+        if (previousKey !== undefined && previousKey !== newKey) {
+            this.pendingRestore = undefined;
+
+            if (this.interactionStarted || this.transcript.length > 0) {
+                this.returnToWelcome(false);
+                this.showToast("Filters changed, chat cleared", "info");
+            }
+
+            return;
+        }
+
+        this.applyPendingRestore();
     }
 
     private async saveTranscript(): Promise<void> {
@@ -101,12 +175,26 @@ export class App {
                     return entry;
                 });
 
+            const stored: StoredTranscript = {
+                day: this.getToday(),
+                contextKey: this.contextKey ?? this.computeContextKey(),
+                entries: trimmed
+            };
+
             await this.host.storageV2Service.set(
                 TRANSCRIPT_STORAGE_KEY,
-                JSON.stringify(trimmed)
+                JSON.stringify(stored)
             );
         } catch (error) {
             console.warn("Cortex chat: could not save transcript", error);
+        }
+    }
+
+    private async clearStoredTranscript(): Promise<void> {
+        try {
+            await this.host.storageV2Service.remove(TRANSCRIPT_STORAGE_KEY);
+        } catch {
+            // Nothing to clear, or storage unavailable.
         }
     }
 
@@ -115,31 +203,62 @@ export class App {
             return;
         }
 
-        let entries: TranscriptEntry[];
+        let stored: StoredTranscript | undefined;
 
         try {
             const raw = await this.host.storageV2Service.get(
                 TRANSCRIPT_STORAGE_KEY
             );
 
-            entries = raw ? JSON.parse(raw) : [];
+            stored = raw ? JSON.parse(raw) : undefined;
         } catch {
             return;
         }
 
-        // The user may have started a new chat before storage answered.
         if (
-            !Array.isArray(entries) ||
-            entries.length === 0 ||
-            this.interactionStarted
+            !stored ||
+            !Array.isArray(stored.entries) ||
+            stored.entries.length === 0
         ) {
             return;
         }
 
-        this.transcript = entries;
+        // First open of the day: start fresh.
+        if (stored.day !== this.getToday()) {
+            await this.clearStoredTranscript();
+            return;
+        }
+
+        // Wait for the first update() so the data context can be compared.
+        this.pendingRestore = stored;
+        this.applyPendingRestore();
+    }
+
+    private applyPendingRestore() {
+        const stored = this.pendingRestore;
+
+        if (!stored || this.contextKey === undefined) {
+            return;
+        }
+
+        this.pendingRestore = undefined;
+
+        // Filters changed while away, or this is a newly added visual
+        // (no fields yet): don't bring the old chat back.
+        if (stored.contextKey !== this.contextKey) {
+            this.clearStoredTranscript();
+            return;
+        }
+
+        // The user may have started a new chat before storage answered.
+        if (this.interactionStarted) {
+            return;
+        }
+
+        this.transcript = stored.entries;
         this.startInteraction();
 
-        for (const entry of entries) {
+        for (const entry of stored.entries) {
             const botBubble = this.appendExchangeBubbles(entry.question);
 
             if (entry.response) {
@@ -2003,7 +2122,7 @@ export class App {
 
     }
 
-    private returnToWelcome() {
+    private returnToWelcome(focusInput: boolean = true) {
 
         this.interactionStarted =
             false;
@@ -2086,7 +2205,9 @@ export class App {
         if (queryInput) {
 
             queryInput.value = "";
-            queryInput.focus();
+            if (focusInput) {
+                queryInput.focus();
+            }
 
         }
 
