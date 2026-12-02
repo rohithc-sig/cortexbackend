@@ -784,34 +784,34 @@ export class App {
                     gap: 6px;
                 }
 
-                .request-debug-toggle {
-                    border: 1px solid var(--brand-primary);
-                    background-color: #ffffff;
-                    color: var(--brand-primary);
-                    border-radius: 4px;
-                    padding: 4px 8px;
-                    font-size: 9px;
-                    font-weight: 700;
-                    cursor: pointer;
-                }
-
+                /* Hide/Show and Copy share one size and style. */
+                .request-debug-toggle,
                 .copy-request-btn {
-                    display: block !important;
+                    display: inline-flex !important;
+                    align-items: center;
+                    justify-content: center;
+                    box-sizing: border-box;
                     visibility: visible !important;
                     opacity: 1 !important;
                     border: 1px solid var(--brand-primary);
                     background-color: #ffffff;
                     color: var(--brand-primary);
                     border-radius: 4px;
-                    padding: 4px 10px;
+                    padding: 0 10px;
+                    margin: 0;
                     font-size: 10px;
                     font-weight: 600;
+                    line-height: 1;
                     cursor: pointer;
                     min-width: 55px;
                     height: 24px;
+                }
+
+                .copy-request-btn {
                     z-index: 9999;
                 }
 
+                .request-debug-toggle:hover,
                 .copy-request-btn:hover {
                     background-color: #dbeafe;
                 }
