@@ -3142,7 +3142,11 @@ target/prior period, or HOW to improve, fix, or act on a metric.
 A question is NOT diagnostic if it is a plain lookup or display
 request with no causal, comparative, evaluative, or advisory intent
 (for example: "show me total sales by region", "list our top 10
-customers", "what was revenue in March").
+customers", "what was revenue in March", "revenue by retailer").
+Simply naming a metric and a dimension is NOT diagnostic.
+
+If you are unsure, answer is_diagnostic = false.
+If is_diagnostic is false, set category to "lookup".
 
 Respond with strict JSON only, matching the schema exactly.
 """
@@ -3288,6 +3292,47 @@ Respond with strict JSON only, matching the schema exactly.
         cursor.close()
 
 
+LOOKUP_PATTERNS = [
+
+    # "<metric> by <dimension>" / "per" / "for each"
+    r"\b(by|per|for\s+each|across)\s+\w+",
+
+    # Imperative display requests.
+    r"^\s*(show|list|give|get|display|fetch|pull|plot|chart|graph)\b",
+
+    # Simple value questions.
+    r"^\s*(what\s+(is|was|are|were)\s+(the\s+)?"
+    r"(total|sum|count|number|amount|revenue|sales|value)|"
+    r"how\s+(much|many)|which|who)\b",
+
+    # Ranking requests.
+    r"\b(top|bottom|highest|lowest|best|worst)\s+\d*\s*\w+",
+
+]
+
+
+def is_plain_lookup_question(
+    user_question: str
+) -> bool:
+
+    """
+    True when the question reads like a straightforward data
+    lookup. Only consulted after the diagnostic regex pass has
+    already found NO diagnostic wording.
+    """
+
+    if not user_question:
+
+        return False
+
+    question = user_question.lower().strip()
+
+    return any(
+        re.search(pattern, question)
+        for pattern in LOOKUP_PATTERNS
+    )
+
+
 def classify_question(
     conn,
     user_question: str
@@ -3329,6 +3374,31 @@ def classify_question(
         regex_result["method"] = "regex"
 
         return regex_result
+
+
+    # Plain lookup / display requests ("revenue by retailer",
+    # "show top 10 customers", "what was revenue in March")
+    # carry no diagnostic wording, so Tier 1 found nothing.
+    # Don't hand them to the small LLM: it tends to over-label
+    # any metric question as diagnostic, which triggers RCA on
+    # simple breakdowns.
+
+    if is_plain_lookup_question(
+        user_question
+    ):
+
+        return {
+
+            "is_diagnostic":
+                False,
+
+            "categories":
+                [],
+
+            "method":
+                "lookup_shortcircuit"
+
+        }
 
 
     llm_result = classify_question_via_llm(
