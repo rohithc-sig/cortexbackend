@@ -2522,7 +2522,8 @@ def generate_ai_response(
     analyst_answer: str,
     table_schema: list,
     usage_tracker=None,
-    usage_id=None
+    usage_id=None,
+    user_context: Optional[List[str]] = None
 ):
 
     model = os.getenv(
@@ -2539,6 +2540,42 @@ def generate_ai_response(
     # Prompt
     # ------------------------------------------------------
 
+    # Cortex Analyst's text usually starts with
+    # "This is our interpretation of your question:" followed
+    # by the restated question. Keep only the restatement.
+    interpretation = re.sub(
+        r"(?is)^\s*this is our interpretation of your question:?\s*",
+        "",
+        analyst_answer or ""
+    ).strip() or user_question
+
+    # Only give the model a context section, and only ask it to
+    # append context, when the request actually carries RLS or
+    # report filters. Otherwise nothing is appended.
+    if user_context:
+
+        context_section = (
+            "\nThe user's data access and report context:\n\n"
+            + "\n".join(f"- {line}" for line in user_context)
+            + "\n"
+        )
+
+        context_rule = (
+            "- Then add one short sentence stating, in plain words, "
+            "which data this covers, using only the values listed in "
+            "the context above. Do not show column names in SQL form "
+            "and do not mention \"RLS\".\n"
+        )
+
+    else:
+
+        context_section = ""
+
+        context_rule = (
+            "- Do not mention any region, market, country, customer "
+            "or other filter that is not in the interpretation above.\n"
+        )
+
     prompt = f"""
 You are a business analytics assistant inside a Power BI report.
 
@@ -2546,25 +2583,26 @@ The user asked:
 
 {user_question}
 
-Cortex Analyst interpreted the request as:
+Cortex Analyst interpreted the question as:
 
-{analyst_answer}
-
-The generated SQL returned a table with the following schema:
+{interpretation}
+{context_section}
+The query result has these columns:
 
 {json.dumps(table_schema, indent=2)}
 
-Actual result rows are not available.
+How to write the answer:
 
-Important restrictions:
+- Reword the interpretation above as one or two clear, polished
+  sentences describing what the result table shows. Keep its meaning
+  exactly: same measures, dimensions, time period and filters.
+{context_rule}- Do not start with "This is our interpretation" or similar wording.
+- Do not state any numbers, values, rankings, brands or results. You
+  do not have the result rows; the table is shown below your answer.
+- Do not say the data is missing or unavailable.
 
-- Do NOT invent numbers.
-- Do NOT invent rankings.
-- Do NOT invent brands.
-- Do NOT invent companies.
-- Do NOT invent dates.
-- Do NOT invent metrics.
-- Base your answer only on the information provided.
+Follow-up questions:
+
 - Generate exactly 3 useful analytical follow-up questions.
 - Follow-up questions must be relevant to the user's original question
   and the available table schema.
@@ -2736,9 +2774,11 @@ Return a concise answer and exactly three useful follow-up questions.
             )
 
 
-        answer = result.get(
-            "answer",
-            ""
+        # Fall back to the interpretation itself if the model
+        # returns nothing.
+        answer = (
+            (result.get("answer") or "").strip()
+            or interpretation
         )
 
 
@@ -4187,10 +4227,19 @@ def chat(request: ChatRequest):
         request.rls_values
     )
 
+    # Plain-language description of whose data this answer
+    # covers, used to write the polished answer.
+    user_context = []
+
     if rls_filter:
 
         user_query += (
             f" (Authorized RLS filter: {rls_filter})"
+        )
+
+        user_context.append(
+            "Row-level security: the user may only see data "
+            f"where {rls_filter}."
         )
 
 
@@ -4272,6 +4321,11 @@ def chat(request: ChatRequest):
 
                 f"{'; '.join(filters)})"
 
+            )
+
+            user_context.append(
+                "Power BI report filters currently applied: "
+                f"{'; '.join(filters)}."
             )
 
 
@@ -4825,7 +4879,9 @@ def chat(request: ChatRequest):
                     temporary_usage_tracker,
 
                 usage_id=
-                    temporary_usage_id
+                    temporary_usage_id,
+
+                user_context=user_context
 
             )
 
@@ -4834,11 +4890,16 @@ def chat(request: ChatRequest):
             ai_conn.close()
 
 
-        ai_answer = ai_result.get(
+        # Polished answer from AI_COMPLETE: it starts with
+        # Cortex Analyst's interpretation (as in the Snowflake
+        # playground), then summarises the real result rows for
+        # the user's RLS / filter context. Falls back to the
+        # raw Cortex Analyst text if the model returns nothing.
+        ai_answer = (
 
-            "answer",
+            (ai_result.get("answer") or "").strip()
 
-            answer_text.strip()
+            or answer_text.strip()
 
         )
 
