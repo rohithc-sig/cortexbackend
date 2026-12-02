@@ -349,27 +349,44 @@ export class App {
         return fallback;
     }
 
-    private getLogoMarkup(): string {
+    /**
+     * Returns the uploaded logo data URI if it is a valid image
+     * data URI, otherwise an empty string.
+     *
+     * Streamlit generates this from the uploaded customer logo.
+     */
+    private getValidLogoDataUri(): string {
         const logoDataUri =
             typeof BRANDING.logoDataUri === "string"
                 ? BRANDING.logoDataUri.trim()
                 : "";
 
-        if (!logoDataUri) {
-            return "✦";
-        }
-
-        /*
-         * Only allow image data URIs.
-         *
-         * Streamlit will generate this from the uploaded
-         * customer logo.
-         */
         if (
+            !logoDataUri ||
             !/^data:image\/(png|jpeg|jpg);base64,[A-Za-z0-9+/=]+$/i.test(
                 logoDataUri
             )
         ) {
+            return "";
+        }
+
+        return logoDataUri;
+    }
+
+    /**
+     * Extra class for logo containers: when a real logo is shown it
+     * sits on a white circle with a thin light-grey border instead
+     * of the brand-coloured circle used for the fallback icon.
+     */
+    private getLogoContainerClass(): string {
+        return this.getValidLogoDataUri() ? " has-logo" : "";
+    }
+
+    private getLogoMarkup(): string {
+        const logoDataUri =
+            this.getValidLogoDataUri();
+
+        if (!logoDataUri) {
             return "✦";
         }
 
@@ -444,6 +461,9 @@ export class App {
         const logoMarkup =
             this.getLogoMarkup();
 
+        const logoClass =
+            this.getLogoContainerClass();
+
         this.container.innerHTML = `
             <style>
 
@@ -500,6 +520,29 @@ export class App {
                     font-size: 16px;
                     flex-shrink: 0;
                     overflow: hidden;
+                }
+
+                /*
+                 * Uploaded logo: clean white circle with a thin
+                 * light-grey border (matches the Streamlit branding
+                 * preview). Without a logo, the brand-coloured
+                 * circle + fallback icon above is kept.
+                 */
+                .cortex-logo.has-logo,
+                .welcome-icon.has-logo,
+                .bot-avatar.has-logo {
+                    background-color: #ffffff;
+                    border: 1px solid #e2e8f0;
+                    box-sizing: border-box;
+                    padding: 2px;
+                }
+
+                .welcome-icon.has-logo {
+                    padding: 4px;
+                }
+
+                .bot-avatar.has-logo {
+                    padding: 1px;
                 }
 
                 .header-title-container {
@@ -1373,7 +1416,7 @@ export class App {
 
                     <div class="header-left">
 
-                        <div class="cortex-logo">
+                        <div class="cortex-logo${logoClass}">
                             ${logoMarkup}
                         </div>
 
@@ -1457,7 +1500,7 @@ export class App {
                     class="welcome-screen"
                 >
 
-                    <div class="welcome-icon">
+                    <div class="welcome-icon${logoClass}">
                         ${logoMarkup}
                     </div>
 
@@ -2370,6 +2413,9 @@ export class App {
         const logoMarkup =
             this.getLogoMarkup();
 
+        const logoClass =
+            this.getLogoContainerClass();
+
         const botBubble =
             document.createElement(
                 "div"
@@ -2379,7 +2425,7 @@ export class App {
 
             <div class="bot-message-header">
 
-                <div class="bot-avatar">
+                <div class="bot-avatar${logoClass}">
                     ${logoMarkup}
                 </div>
 
