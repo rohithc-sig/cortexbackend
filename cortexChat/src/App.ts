@@ -32,8 +32,7 @@ export class App {
     private host: VisualHost;
     private pbiContext: any = { categories: [] };
     private userEmail?: string;
-    private rlsColumn?: string;
-    private rlsValue?: string;
+    private rlsFilters?: Array<{ column: string; values: string[] }>;
 
 
     private userIdentity: {
@@ -105,8 +104,7 @@ export class App {
         const text = JSON.stringify({
             categories,
             userEmail: this.userEmail ?? null,
-            rlsColumn: this.rlsColumn ?? null,
-            rlsValue: this.rlsValue ?? null
+            rlsFilters: this.rlsFilters ?? null
         });
 
         // FNV-1a hash: the raw value lists can be large.
@@ -258,6 +256,9 @@ export class App {
         this.transcript = stored.entries;
         this.startInteraction();
 
+        const lastEntry = stored.entries[stored.entries.length - 1];
+        this.renderRequestDebug(lastEntry?.question ?? "");
+
         for (const entry of stored.entries) {
             const botBubble = this.appendExchangeBubbles(entry.question);
 
@@ -291,6 +292,40 @@ export class App {
         }
     }
 
+    // The body POSTed to /chat. Every key is always present (null
+    // when there is no value) so the "Request sent by Power BI" panel
+    // shows the full shape, and it is built from the same function
+    // that builds the real request, so the two can't drift apart.
+    private buildRequestPayload(question: string) {
+        return {
+            question,
+            pbi_context: this.pbiContext ?? { categories: [] },
+            user_email: this.userEmail ?? null,
+            rls_filters: this.rlsFilters ?? null,
+            user_identity: this.userIdentity ?? null
+        };
+    }
+
+    private formatRequestPayload(question: string): string {
+        return JSON.stringify(
+            this.buildRequestPayload(question),
+            null,
+            2
+        );
+    }
+
+    private renderRequestDebug(question: string) {
+        const debugContent =
+            this.container.querySelector(
+                "#requestDebugContent"
+            ) as HTMLElement;
+
+        if (debugContent) {
+            debugContent.textContent =
+                this.formatRequestPayload(question);
+        }
+    }
+
     public setContext(context: any) {
         this.pbiContext = context;
     }
@@ -299,9 +334,12 @@ export class App {
         this.userEmail = userEmail;
     }
 
-    public setRlsFilter(rlsColumn?: string, rlsValue?: string) {
-        this.rlsColumn = rlsColumn;
-        this.rlsValue = rlsValue;
+    // One entry per RLS column with every value the user may see.
+    public setRlsFilters(
+        rlsFilters?: Array<{ column: string; values: string[] }>
+    ) {
+        this.rlsFilters =
+            rlsFilters && rlsFilters.length > 0 ? rlsFilters : undefined;
     }
 
 
@@ -1606,12 +1644,7 @@ export class App {
                         id="requestDebugContent"
                         class="request-debug-content"
                         hidden
-                    >{
-  "question": "",
-  "pbi_context": {
-    "categories": []
-  }
-}</pre>
+                    ></pre>
 
                 </div>
 
@@ -1765,6 +1798,8 @@ export class App {
             this.container.querySelector(
                 "#requestDebugContent"
             ) as HTMLElement;
+
+        this.renderRequestDebug("");
 
         if (debugToggleBtn && debugContent) {
 
@@ -2230,12 +2265,8 @@ export class App {
 
         if (debugContent) {
 
-            debugContent.textContent = `{
-  "question": "",
-  "pbi_context": {
-    "categories": []
-  }
-}`;
+            debugContent.textContent =
+                this.formatRequestPayload("");
 
             debugContent.hidden = true;
 
@@ -2266,44 +2297,10 @@ export class App {
 
         await this.loadUserIdentity();
 
-        const requestPayload = {
+        const requestPayload =
+            this.buildRequestPayload(queryText);
 
-            question:
-                queryText,
-
-            pbi_context:
-                this.pbiContext,
-
-            user_email:
-                this.userEmail,
-
-            rls_column:
-                this.rlsColumn,
-
-            rls_values:
-                this.rlsValue !== undefined ? [this.rlsValue] : undefined,
-
-
-            user_identity:
-                this.userIdentity
-
-        };
-
-        const requestDebugContent =
-            this.container.querySelector(
-                "#requestDebugContent"
-            ) as HTMLElement;
-
-        if (requestDebugContent) {
-
-            requestDebugContent.textContent =
-                JSON.stringify(
-                    requestPayload,
-                    null,
-                    2
-                );
-
-        }
+        this.renderRequestDebug(queryText);
 
         const entry: TranscriptEntry = {
             question: queryText

@@ -11,16 +11,11 @@
       "kind": "Measure"
     },
     {
-      "displayName": "RLS Column Name",
-      "name": "rlsColumn",
-      "kind": "Measure"
-    },
-    {
-      "displayName": "RLS Filter Value",
+      "displayName": "RLS Filter",
       "name": "rlsValue",
-      "kind": "Measure"
+      "kind": "Measure",
+      "description": "Measure returning COLUMN=value pairs separated by | (e.g. REGION=East|REGION=West|DEPARTMENT=Sales), or a JSON object {\"REGION\":[\"East\",\"West\"]}."
     }
-
   ],
   "dataViewMappings": [
     {
@@ -41,11 +36,6 @@
               "for": {
                 "in": "rlsValue"
               }
-            },
-            {
-              "for": {
-                "in": "rlsColumn"
-              }
             }
           ]
         }
@@ -63,8 +53,8 @@
       ]
     },
     {
-        "name": "ExportContent",
-        "essential": true
+      "name": "ExportContent",
+      "essential": true
     },
     {
       "name": "AADAuthentication",

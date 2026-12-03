@@ -55,12 +55,18 @@ app.add_middleware(
 # Request Models
 # ----------------------------------------------------------
 
+class RlsFilter(BaseModel):
+    # One RLS column and every value of it the viewer may see.
+    column: str
+    values: List[str] = []
+
+
 class ChatRequest(BaseModel):
     question: str
     pbi_context: Optional[Dict[str, Any]] = None
     user_email: Optional[str] = None
-    rls_column: Optional[str] = None
-    rls_values: Optional[List[str]] = None
+    # Any number of RLS columns, each with any number of values.
+    rls_filters: Optional[List[RlsFilter]] = None
     user_identity: Optional[Dict[str, Any]] = None
 
 
@@ -75,8 +81,8 @@ class RCARequest(BaseModel):
     rows: Optional[list] = None
     pbi_context: Optional[Dict[str, Any]] = None
     user_email: Optional[str] = None
-    rls_column: Optional[str] = None
-    rls_values: Optional[List[str]] = None
+    # Any number of RLS columns, each with any number of values.
+    rls_filters: Optional[List[RlsFilter]] = None
     user_identity: Optional[Dict[str, Any]] = None
 
 
@@ -84,36 +90,92 @@ class RCARequest(BaseModel):
 # RLS Filter Helper
 # ----------------------------------------------------------
 #
-# Power BI report authors can put dataset RLS on any column, not
-# just a region - the caller tells us which column (rls_column) and
-# which value(s) the current viewer is authorized to see
-# (rls_values), and this builds the "<COLUMN> IN (...)" fragment
-# used to steer Cortex Analyst / the RCA model, escaping the values
-# and restricting the column name to safe identifier characters.
+# Power BI report authors can put dataset RLS on any column(s). The
+# visual sends rls_filters: one entry per RLS column with every value
+# the current viewer is authorized to see. This builds the
+#   "<COL_A> IN (...) AND <COL_B> IN (...)"
+# fragment used to steer Cortex Analyst / the RCA model: values of
+# one column are alternatives (IN), different columns all apply
+# (AND). Values are escaped and column names are restricted to safe
+# identifier characters.
 # ----------------------------------------------------------
 
 _SAFE_IDENTIFIER_RE = re.compile(r"[^A-Za-z0-9_]")
 
 
+def resolve_rls_filters(
+    rls_filters: Optional[List[Any]] = None
+) -> List[Dict[str, Any]]:
+
+    """
+    Normalize rls_filters into a list of {"column", "values"},
+    grouping by column name (case-insensitive), dropping blanks and
+    duplicates, and keeping first-seen order.
+    """
+
+    grouped: Dict[str, Dict[str, Any]] = {}
+
+    for item in rls_filters or []:
+
+        if isinstance(item, dict):
+            column = item.get("column")
+            values = item.get("values")
+        else:
+            column = getattr(item, "column", None)
+            values = getattr(item, "values", None)
+
+        if isinstance(values, (str, int, float)):
+            values = [values]
+
+        safe_column = _SAFE_IDENTIFIER_RE.sub("", str(column or ""))
+
+        if not safe_column:
+            continue
+
+        entry = grouped.setdefault(
+            safe_column.upper(),
+            {"column": safe_column, "values": []}
+        )
+
+        for v in values or []:
+
+            if v is None:
+                continue
+
+            text = str(v).strip()
+
+            if text and text not in entry["values"]:
+                entry["values"].append(text)
+
+    return [
+        entry for entry in grouped.values()
+        if entry["values"]
+    ]
+
+
 def format_rls_filter(
-    rls_column: Optional[str],
-    rls_values: Optional[List[str]]
+    rls_filters: Optional[List[Any]] = None
 ) -> Optional[str]:
 
-    if not rls_column or not rls_values:
+    resolved = resolve_rls_filters(rls_filters)
+
+    if not resolved:
         return None
 
-    safe_column = _SAFE_IDENTIFIER_RE.sub("", rls_column)
+    clauses = []
 
-    if not safe_column:
-        return None
+    for entry in resolved:
 
-    formatted_values = ", ".join(
-        "'" + str(v).replace("'", "''") + "'"
-        for v in rls_values
-    )
+        formatted_values = ", ".join(
+            "'" + v.replace("'", "''") + "'"
+            for v in entry["values"]
+        )
 
-    return f"{safe_column} IN ({formatted_values})"
+        clauses.append(
+            f"{entry['column']} IN ({formatted_values})"
+        )
+
+    return " AND ".join(clauses)
 
 
 # ----------------------------------------------------------
@@ -3666,13 +3728,12 @@ def check_rca_evidence(
 def generate_rca_ai_response(
     conn,
     user_question: str,
-    rls_column: Optional[str],
-    rls_values: Optional[List[str]],
     sql_text: str,
     columns: list,
     rows: list,
     usage_tracker=None,
-    usage_id=None
+    usage_id=None,
+    rls_filters: Optional[List[Any]] = None
 ):
 
     model = os.getenv(
@@ -3685,7 +3746,9 @@ def generate_rca_ai_response(
     # Security / RLS Context
     # ------------------------------------------------------
 
-    rls_context = format_rls_filter(rls_column, rls_values) or "Not provided"
+    rls_context = format_rls_filter(
+        rls_filters
+    ) or "Not provided"
 
 
     # ------------------------------------------------------
@@ -4286,15 +4349,13 @@ def chat(request: ChatRequest):
 
 
     # ------------------------------------------------------
-    # Power BI dataset RLS: the report author can put RLS on any
-    # column, not just region - the visual tells us which column
-    # (rls_column) and which value(s) the current viewer is
-    # authorized to see (rls_values).
+    # Power BI dataset RLS: the visual sends rls_filters, one
+    # entry per RLS column with every value the current viewer
+    # is authorized to see.
     # ------------------------------------------------------
 
     rls_filter = format_rls_filter(
-        request.rls_column,
-        request.rls_values
+        request.rls_filters
     )
 
     # Plain-language description of whose data this answer
@@ -5145,9 +5206,7 @@ def chat(request: ChatRequest):
 
                         user_question=request.question,
 
-                        rls_column=request.rls_column,
-
-                        rls_values=request.rls_values,
+                        rls_filters=request.rls_filters,
 
                         sql_text=generated_sql,
 
@@ -5491,11 +5550,10 @@ def rca(request: RCARequest):
             "question":
                 request.question,
 
-            "rls_column":
-                request.rls_column,
-
-            "rls_values":
-                request.rls_values,
+            "rls_filters":
+                resolve_rls_filters(
+                    request.rls_filters
+                ),
 
             "status":
                 "insufficient_evidence",
@@ -5543,9 +5601,7 @@ def rca(request: RCARequest):
 
                 user_question=request.question,
 
-                rls_column=request.rls_column,
-
-                rls_values=request.rls_values,
+                rls_filters=request.rls_filters,
 
                 sql_text=sql_text,
 
@@ -5625,11 +5681,10 @@ def rca(request: RCARequest):
         "question":
             request.question,
 
-        "rls_column":
-            request.rls_column,
-
-        "rls_values":
-            request.rls_values,
+        "rls_filters":
+            resolve_rls_filters(
+                request.rls_filters
+            ),
 
         "summary":
             rca_result.get(
