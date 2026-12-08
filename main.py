@@ -257,7 +257,7 @@ def get_active_semantic_view():
     # True  -> always use SNOWFLAKE_SEMANTIC_VIEW.
     # Keep it a Python bool: the string "false" is truthy and
     # would always skip APP_CONFIG.
-    force_env_semantic_view = False
+    force_env_semantic_view = True
 
     if force_env_semantic_view:
         return fallback
