@@ -256,7 +256,7 @@ def get_active_semantic_view():
     # ).strip().lower() in ("1", "true", "yes")
     
     #to use semantic view created by user put force_env_semantic_view = "false"
-    force_env_semantic_view = "true"
+    force_env_semantic_view = "false"
     
     if force_env_semantic_view:
         return fallback
