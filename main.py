@@ -232,7 +232,8 @@ def get_connection():
 # as no semantic view has been generated through the
 # Streamlit app yet, or if the config table is unreachable.
 #
-# Set FORCE_ENV_SEMANTIC_VIEW=true in .env to intentionally
+# Set force_env_semantic_view = True inside
+# get_active_semantic_view() to intentionally
 # ignore APP_CONFIG and always use SNOWFLAKE_SEMANTIC_VIEW,
 # e.g. to pin CortexChat to a known-good view regardless of
 # whatever was most recently generated in Streamlit.
@@ -250,14 +251,14 @@ def get_active_semantic_view():
         "SNOWFLAKE_SEMANTIC_VIEW"
     )
 
-    # force_env_semantic_view = os.getenv(
-    #     "FORCE_ENV_SEMANTIC_VIEW",
-    #     ""
-    # ).strip().lower() in ("1", "true", "yes")
-    
-    #to use semantic view created by user put force_env_semantic_view = "false"
-    force_env_semantic_view = "false"
-    
+    # Set inline (not from .env) so it changes with a deploy,
+    # without touching the Azure app settings.
+    # False -> use the latest view from APP_CONFIG.
+    # True  -> always use SNOWFLAKE_SEMANTIC_VIEW.
+    # Keep it a Python bool: the string "false" is truthy and
+    # would always skip APP_CONFIG.
+    force_env_semantic_view = False
+
     if force_env_semantic_view:
         return fallback
 
